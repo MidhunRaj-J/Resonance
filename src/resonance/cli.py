@@ -1,4 +1,5 @@
 import argparse
+import sys
 from pathlib import Path
 
 from .audio import play_samples, read_wav, record_samples, write_wav
@@ -10,6 +11,11 @@ from .protocol import (
     pack_frame,
     unpack_frame,
 )
+
+
+def _require_positive(name: str, value: float) -> None:
+    if value <= 0:
+        raise ValueError(f"{name} must be greater than zero")
 
 
 def _decode_payload_from_samples(samples, config: ModemConfig) -> TransferPayload:
@@ -27,22 +33,24 @@ def _print_received(payload: TransferPayload, save_dir: Path) -> None:
         if payload.file_name is None or payload.file_bytes is None:
             raise ValueError("Invalid file payload")
         save_dir.mkdir(parents=True, exist_ok=True)
-        output = save_dir / payload.file_name
+        output = save_dir / Path(payload.file_name).name
         output.write_bytes(payload.file_bytes)
-        print(f"Received file saved to: {output}")
+        print(f"Received file saved to: {output} ({len(payload.file_bytes)} bytes)")
         return
 
     raise ValueError(f"Unsupported payload type: {payload.payload_type}")
 
 
 def cmd_send_text(args: argparse.Namespace) -> int:
+    _require_positive("sample-rate", args.sample_rate)
     cfg = ModemConfig(sample_rate=args.sample_rate)
     payload = build_text_payload(args.text)
     frame = pack_frame(payload)
     samples = encode_frame_to_audio(frame, cfg)
 
-    write_wav(Path(args.wav), samples, cfg.sample_rate)
-    print(f"WAV written to {args.wav}")
+    output_wav = Path(args.wav).expanduser()
+    write_wav(output_wav, samples, cfg.sample_rate)
+    print(f"WAV written to {output_wav}")
 
     if args.play:
         print("Playing encoded audio...")
@@ -52,14 +60,21 @@ def cmd_send_text(args: argparse.Namespace) -> int:
 
 
 def cmd_send_file(args: argparse.Namespace) -> int:
+    _require_positive("sample-rate", args.sample_rate)
     cfg = ModemConfig(sample_rate=args.sample_rate)
-    file_path = Path(args.file)
+    file_path = Path(args.file).expanduser()
+    if not file_path.exists():
+        raise FileNotFoundError(f"File not found: {file_path}")
+    if not file_path.is_file():
+        raise ValueError(f"Not a file: {file_path}")
+
     payload = build_file_payload(file_path)
     frame = pack_frame(payload)
     samples = encode_frame_to_audio(frame, cfg)
 
-    write_wav(Path(args.wav), samples, cfg.sample_rate)
-    print(f"WAV written to {args.wav}")
+    output_wav = Path(args.wav).expanduser()
+    write_wav(output_wav, samples, cfg.sample_rate)
+    print(f"WAV written to {output_wav}")
 
     if args.play:
         print("Playing encoded audio...")
@@ -69,11 +84,13 @@ def cmd_send_file(args: argparse.Namespace) -> int:
 
 
 def cmd_receive(args: argparse.Namespace) -> int:
+    _require_positive("sample-rate", args.sample_rate)
+    _require_positive("listen-seconds", args.listen_seconds)
     cfg = ModemConfig(sample_rate=args.sample_rate)
-    save_dir = Path(args.save_dir)
+    save_dir = Path(args.save_dir).expanduser()
 
     if args.from_wav:
-        samples, wav_rate = read_wav(Path(args.from_wav))
+        samples, wav_rate = read_wav(Path(args.from_wav).expanduser())
         if wav_rate != cfg.sample_rate:
             raise ValueError(
                 f"Sample rate mismatch: WAV is {wav_rate}, expected {cfg.sample_rate}. "
@@ -92,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="resonance",
         description="Resonance acoustic transfer (text/small files over sound)",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -122,8 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     parser = build_parser()
-    args = parser.parse_args()
-    return args.func(args)
+    try:
+        args = parser.parse_args()
+        return args.func(args)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
