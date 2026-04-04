@@ -53,6 +53,18 @@ Decode from microphone (live capture):
 resonance receive --listen-seconds 15
 ```
 
+## Web UI
+
+The repository now includes a polished Next.js front end in `web/` for browser-based sending and decoding.
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Open the local development URL printed by Next.js, then use the Send and Receive panels to generate WAV files or decode uploaded recordings.
+
 ## Interview Demo Flow
 
 1. On laptop, run:

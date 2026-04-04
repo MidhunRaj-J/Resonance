@@ -1,0 +1,78 @@
+:root {
+  --bg: #090b10;
+  --bg-soft: #101521;
+  --surface: rgba(17, 24, 39, 0.72);
+  --surface-strong: rgba(15, 21, 34, 0.92);
+  --line: rgba(255, 255, 255, 0.12);
+  --text: #edf2ff;
+  --muted: rgba(237, 242, 255, 0.72);
+  --muted-strong: rgba(237, 242, 255, 0.9);
+  --accent: #6ee7ff;
+  --accent-2: #ffbf69;
+  --accent-3: #9d7bff;
+  --danger: #ff7d7d;
+  --success: #8cf0ba;
+  --shadow: 0 24px 80px rgba(0, 0, 0, 0.34);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--text);
+  background:
+    radial-gradient(circle at 15% 15%, rgba(110, 231, 255, 0.12), transparent 28%),
+    radial-gradient(circle at 85% 20%, rgba(157, 123, 255, 0.14), transparent 30%),
+    radial-gradient(circle at 50% 100%, rgba(255, 191, 105, 0.08), transparent 30%),
+    linear-gradient(180deg, #06080d 0%, #090b10 42%, #05070b 100%);
+  font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: rgba(110, 231, 255, 0.35);
+  color: #ffffff;
+}
+
+@keyframes float {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(0, -18px, 0) scale(1.04);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
