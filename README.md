@@ -65,6 +65,12 @@ npm run dev
 
 Open the local development URL printed by Next.js, then use the Send and Receive panels to generate WAV files or decode uploaded recordings.
 
+Web UI capabilities now include:
+
+- Send mode: type text or choose a file, generate a transfer WAV, play it, and download it.
+- Listen mode: decode from uploaded WAV files or let the website listen through your microphone and decode in-browser.
+- Text playback: after decoding text, use Speak Message to read it aloud using browser speech synthesis.
+
 ## Interview Demo Flow
 
 1. On laptop, run:

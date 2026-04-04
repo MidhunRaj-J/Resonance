@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Resonance Studio",
+  title: "Resonance",
   description: "A polished browser UI for acoustic text and file transfer.",
 };
 

@@ -384,14 +384,86 @@ export function samplesToWavBlob(samples: Float32Array, sampleRate: number): Blo
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+function resampleLinear(samples: Float32Array, inputRate: number, outputRate: number): Float32Array {
+  if (inputRate === outputRate || samples.length === 0) {
+    return samples;
+  }
+
+  const ratio = outputRate / inputRate;
+  const outputLength = Math.max(1, Math.floor(samples.length * ratio));
+  const output = new Float32Array(outputLength);
+
+  for (let index = 0; index < outputLength; index += 1) {
+    const position = index / ratio;
+    const left = Math.floor(position);
+    const right = Math.min(samples.length - 1, left + 1);
+    const t = position - left;
+    output[index] = samples[left] * (1 - t) + samples[right] * t;
+  }
+
+  return output;
+}
+
+function downmixAudioBuffer(audioBuffer: AudioBuffer): Float32Array {
+  const frameCount = audioBuffer.length;
+  const channels = audioBuffer.numberOfChannels;
+  const output = new Float32Array(frameCount);
+
+  for (let channel = 0; channel < channels; channel += 1) {
+    const channelData = audioBuffer.getChannelData(channel);
+    for (let index = 0; index < frameCount; index += 1) {
+      output[index] += channelData[index];
+    }
+  }
+
+  if (channels > 1) {
+    for (let index = 0; index < frameCount; index += 1) {
+      output[index] /= channels;
+    }
+  }
+
+  return output;
+}
+
+async function decodeAudioBlobToSamples(blob: Blob): Promise<{ sampleRate: number; samples: Float32Array }> {
+  const AudioContextCtor = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+  if (!AudioContextCtor) {
+    throw new Error("Audio decoding is not supported in this browser.");
+  }
+
+  const context = new AudioContextCtor();
+
+  try {
+    const buffer = await blob.arrayBuffer();
+    const decoded = await context.decodeAudioData(buffer.slice(0));
+    return {
+      sampleRate: decoded.sampleRate,
+      samples: downmixAudioBuffer(decoded),
+    };
+  } catch {
+    throw new Error("Could not decode captured audio. Try a cleaner recording.");
+  } finally {
+    await context.close();
+  }
+}
+
 export async function decodeWavFile(file: File, config?: Partial<ModemConfig>): Promise<TransferPayload> {
   const cfg = mergeConfig(config);
   const buffer = await file.arrayBuffer();
   const samples = parseWavBuffer(buffer);
-  if (samples.sampleRate !== cfg.sampleRate) {
-    throw new Error(`Sample rate mismatch: WAV is ${samples.sampleRate}, expected ${cfg.sampleRate}.`);
-  }
-  const frame = decodeAudioToFrame(samples.samples, cfg);
+  const normalized = samples.sampleRate === cfg.sampleRate ? samples.samples : resampleLinear(samples.samples, samples.sampleRate, cfg.sampleRate);
+  const frame = decodeAudioToFrame(normalized, cfg);
+  return unpackFrame(frame);
+}
+
+export async function decodeAudioBlob(blob: Blob, config?: Partial<ModemConfig>): Promise<TransferPayload> {
+  const cfg = mergeConfig(config);
+  const decoded = await decodeAudioBlobToSamples(blob);
+  const normalized = decoded.sampleRate === cfg.sampleRate
+    ? decoded.samples
+    : resampleLinear(decoded.samples, decoded.sampleRate, cfg.sampleRate);
+  const frame = decodeAudioToFrame(normalized, cfg);
   return unpackFrame(frame);
 }
 

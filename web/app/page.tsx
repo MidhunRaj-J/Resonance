@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   DEFAULT_CONFIG,
   buildFilePayload,
   buildTextPayload,
+  decodeAudioBlob,
   decodeWavFile,
   encodeFrameToAudio,
   formatBytes,
@@ -17,6 +18,7 @@ import {
 import styles from "./page.module.css";
 
 type Mode = "text" | "file";
+type ReceiveMode = "upload" | "listen";
 type OutputState =
   | { kind: "idle" }
   | { kind: "text"; value: string; bytes: number }
@@ -47,11 +49,19 @@ export default function Home() {
   const [generatedName, setGeneratedName] = useState("resonance.wav");
   const [generationStatus, setGenerationStatus] = useState("Ready to generate a WAV in the browser.");
   const [decodeFile, setDecodeFile] = useState<File | null>(null);
+  const [receiveMode, setReceiveMode] = useState<ReceiveMode>("upload");
+  const [listenSeconds, setListenSeconds] = useState("10");
+  const [listening, setListening] = useState(false);
   const [decodedPayload, setDecodedPayload] = useState<TransferPayload | null>(null);
   const [output, setOutput] = useState<OutputState>({ kind: "idle" });
   const [decodeStatus, setDecodeStatus] = useState("Choose a WAV recording to decode.");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const listenTimeoutRef = useRef<number | null>(null);
+  const recordedChunksRef = useRef<BlobPart[]>([]);
 
   const selectedSampleRate = Number(sampleRate) || DEFAULT_CONFIG.sampleRate;
   const estimatedTextBytes = useMemo(() => new TextEncoder().encode(text).length, [text]);
@@ -71,6 +81,72 @@ export default function Home() {
       }
     };
   }, [output]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearListenTimeout();
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+      }
+      stopMediaTracks();
+    };
+  }, []);
+
+  function clearListenTimeout(): void {
+    if (listenTimeoutRef.current !== null) {
+      window.clearTimeout(listenTimeoutRef.current);
+      listenTimeoutRef.current = null;
+    }
+  }
+
+  function stopMediaTracks(): void {
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+  }
+
+  function applyDecodedPayload(payload: TransferPayload): void {
+    setDecodedPayload(payload);
+    setDecodeStatus(statusCopy(payload));
+
+    if (output.kind === "file") {
+      URL.revokeObjectURL(output.url);
+    }
+
+    if (payload.payloadType === "text") {
+      const textBytes = new TextEncoder().encode(payload.text ?? "");
+      setOutput({
+        kind: "text",
+        value: payload.text ?? "",
+        bytes: textBytes.length,
+      });
+      return;
+    }
+
+    const bytes = payload.fileBytes ?? new Uint8Array();
+    const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const blob = new Blob([arrayBuffer], {
+      type: "application/octet-stream",
+    });
+    setOutput({
+      kind: "file",
+      value: payload.fileName ?? "received.bin",
+      url: URL.createObjectURL(blob),
+      bytes: bytes.length,
+    });
+  }
 
   async function createWaveFromMode(): Promise<void> {
     setBusy(true);
@@ -142,34 +218,7 @@ export default function Home() {
       }
 
       const payload = await decodeWavFile(decodeFile, { ...DEFAULT_CONFIG, sampleRate: selectedSampleRate });
-      setDecodedPayload(payload);
-      setDecodeStatus(statusCopy(payload));
-
-      if (output.kind === "file") {
-        URL.revokeObjectURL(output.url);
-      }
-
-      if (payload.payloadType === "text") {
-        const textBytes = new TextEncoder().encode(payload.text ?? "");
-        setOutput({
-          kind: "text",
-          value: payload.text ?? "",
-          bytes: textBytes.length,
-        });
-        return;
-      }
-
-      const bytes = payload.fileBytes ?? new Uint8Array();
-      const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-      const blob = new Blob([arrayBuffer], {
-        type: "application/octet-stream",
-      });
-      setOutput({
-        kind: "file",
-        value: payload.fileName ?? "received.bin",
-        url: URL.createObjectURL(blob),
-        bytes: bytes.length,
-      });
+      applyDecodedPayload(payload);
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Unable to decode the WAV.");
       setDecodeStatus("Decoding failed.");
@@ -177,6 +226,101 @@ export default function Home() {
       setOutput({ kind: "idle" });
     } finally {
       setBusy(false);
+    }
+  }
+
+  function stopListeningAndDecode(): void {
+    clearListenTimeout();
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.stop();
+    }
+  }
+
+  async function startListening(): Promise<void> {
+    setError(null);
+
+    if (!("MediaRecorder" in window) || !("mediaDevices" in navigator) || !navigator.mediaDevices?.getUserMedia) {
+      setError("Microphone recording is not supported in this browser.");
+      return;
+    }
+
+    if (listening) {
+      return;
+    }
+
+    setBusy(true);
+    setListening(true);
+    setDecodeStatus("Listening through your microphone...");
+    recordedChunksRef.current = [];
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          noiseSuppression: false,
+          echoCancellation: false,
+          autoGainControl: false,
+        },
+      });
+
+      mediaStreamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          recordedChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        try {
+          const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+          const payload = await decodeAudioBlob(blob, { ...DEFAULT_CONFIG, sampleRate: selectedSampleRate });
+          applyDecodedPayload(payload);
+        } catch (caughtError) {
+          setError(caughtError instanceof Error ? caughtError.message : "Unable to decode microphone recording.");
+          setDecodeStatus("Listening decode failed.");
+          setDecodedPayload(null);
+          setOutput({ kind: "idle" });
+        } finally {
+          stopMediaTracks();
+          mediaRecorderRef.current = null;
+          setListening(false);
+          setBusy(false);
+        }
+      };
+
+      recorder.start(250);
+      const seconds = Math.max(2, Math.min(25, Number(listenSeconds) || 10));
+      listenTimeoutRef.current = window.setTimeout(() => {
+        stopListeningAndDecode();
+      }, seconds * 1000);
+    } catch (caughtError) {
+      setError(caughtError instanceof Error ? caughtError.message : "Unable to access microphone.");
+      setDecodeStatus("Could not start listening.");
+      stopMediaTracks();
+      mediaRecorderRef.current = null;
+      setListening(false);
+      setBusy(false);
+    }
+  }
+
+  function speakDecodedText(): void {
+    if (output.kind !== "text" || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(output.value || "Empty message");
+    utterance.rate = 1;
+    utterance.pitch = 1;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function stopSpeaking(): void {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
     }
   }
 
@@ -198,8 +342,8 @@ export default function Home() {
         <section className={styles.hero}>
           <div>
             <div className={styles.brandRow}>
-              <span className={styles.brandMark}>◌</span>
-              <p className={styles.brandName}>Resonance Studio</p>
+              <img className={styles.brandLogo} src="/logo.svg" alt="Resonance logo" />
+              <p className={styles.brandName}>Resonance</p>
             </div>
             <h1 className={styles.heroTitle}>
               <span>Turn sound into a transfer interface.</span>
@@ -332,33 +476,87 @@ export default function Home() {
           <article className={styles.card}>
             <header className={styles.cardHeader}>
               <div>
-                <h2 className={styles.cardTitle}>Receive</h2>
+                <h2 className={styles.cardTitle}>Listen</h2>
                 <p className={styles.cardDescription}>
-                  Upload a recorded WAV and decode it back into text or a downloadable file in the browser.
+                  Let the site hear your microphone or upload WAV recordings and decode payloads directly in-browser.
                 </p>
+              </div>
+              <div className={styles.segmented} aria-label="Listen mode selector">
+                <button
+                  className={`${styles.segment} ${receiveMode === "upload" ? styles.segmentActive : ""}`}
+                  onClick={() => setReceiveMode("upload")}
+                  type="button"
+                >
+                  Upload WAV
+                </button>
+                <button
+                  className={`${styles.segment} ${receiveMode === "listen" ? styles.segmentActive : ""}`}
+                  onClick={() => setReceiveMode("listen")}
+                  type="button"
+                >
+                  Live Listen
+                </button>
               </div>
             </header>
 
             <div className={styles.cardBody}>
-              <label className={styles.field}>
-                <span className={styles.fieldLabel}>Recorded WAV</span>
-                <input
-                  className={styles.fileInput}
-                  type="file"
-                  accept="audio/wav,.wav"
-                  onChange={(event) => setDecodeFile(event.target.files?.[0] ?? null)}
-                />
-                <span className={styles.helperRow}>
-                  <span>{decodeFile ? decodeFile.name : "Pick a recording exported or captured elsewhere"}</span>
-                  <span>{decodeFile ? formatBytes(decodeFile.size) : "The UI expects a 16-bit PCM WAV"}</span>
-                </span>
-              </label>
+              {receiveMode === "upload" ? (
+                <>
+                  <label className={styles.field}>
+                    <span className={styles.fieldLabel}>Recorded WAV</span>
+                    <input
+                      className={styles.fileInput}
+                      type="file"
+                      accept="audio/wav,.wav"
+                      onChange={(event) => setDecodeFile(event.target.files?.[0] ?? null)}
+                    />
+                    <span className={styles.helperRow}>
+                      <span>{decodeFile ? decodeFile.name : "Pick a recording exported or captured elsewhere"}</span>
+                      <span>{decodeFile ? formatBytes(decodeFile.size) : "WAV from any sample rate is accepted"}</span>
+                    </span>
+                  </label>
 
-              <div className={styles.buttonRow}>
-                <button className={`${styles.button} ${styles.primaryButton}`} disabled={busy} onClick={decodeSelectedWave} type="button">
-                  Decode WAV
-                </button>
-              </div>
+                  <div className={styles.buttonRow}>
+                    <button className={`${styles.button} ${styles.primaryButton}`} disabled={busy} onClick={decodeSelectedWave} type="button">
+                      Decode WAV
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className={styles.field}>
+                    <span className={styles.fieldLabel}>Listen duration (seconds)</span>
+                    <input
+                      className={styles.input}
+                      type="number"
+                      min={2}
+                      max={25}
+                      value={listenSeconds}
+                      onChange={(event) => setListenSeconds(event.target.value)}
+                    />
+                  </label>
+
+                  <div className={styles.buttonRow}>
+                    <button className={`${styles.button} ${styles.primaryButton}`} disabled={busy || listening} onClick={startListening} type="button">
+                      Start Listening
+                    </button>
+                    <button
+                      className={`${styles.button} ${styles.secondaryButton}`}
+                      disabled={!listening}
+                      onClick={stopListeningAndDecode}
+                      type="button"
+                    >
+                      Stop and Decode
+                    </button>
+                  </div>
+
+                  <div className={`${styles.notice} ${listening ? styles.noticeSuccess : ""}`}>
+                    {listening
+                      ? "Listening now. Hold your speaker close to this microphone, then stop to decode."
+                      : "Press Start Listening to capture audio from your microphone and decode it in-browser."}
+                  </div>
+                </>
+              )}
 
               <div className={styles.notice}>{decodeStatus}</div>
               {error ? <div className={`${styles.notice} ${styles.noticeError}`}>{error}</div> : null}
@@ -373,6 +571,14 @@ export default function Home() {
                     <div className={styles.helperRow}>
                       <span>{formatBytes(output.bytes)}</span>
                       <span>Text payload</span>
+                    </div>
+                    <div className={styles.buttonRow}>
+                      <button className={`${styles.button} ${styles.secondaryButton}`} onClick={speakDecodedText} type="button">
+                        Speak Message
+                      </button>
+                      <button className={`${styles.button} ${styles.ghostButton}`} onClick={stopSpeaking} type="button">
+                        Stop Voice
+                      </button>
                     </div>
                   </>
                 ) : (
@@ -406,7 +612,7 @@ export default function Home() {
             </div>
             <div className={styles.footerItem}>
               <h3 className={styles.footerTitle}>3. Recover</h3>
-              <p className={styles.footerCopy}>Upload a recording and decode it back into text or a downloadable file payload.</p>
+              <p className={styles.footerCopy}>Use live microphone listening or upload a recording to decode text and file payloads.</p>
             </div>
           </div>
         </section>
