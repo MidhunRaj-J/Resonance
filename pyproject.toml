@@ -13,6 +13,11 @@ dependencies = [
   "sounddevice>=0.4.6",
 ]
 
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2.0",
+]
+
 [project.scripts]
 resonance = "resonance.cli:main"
 

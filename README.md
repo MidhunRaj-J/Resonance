@@ -92,3 +92,22 @@ resonance receive --from-wav recorded.wav
 - Keep speaker and microphone close, with medium volume.
 - Works best in low-noise rooms.
 - You can lower frequencies in `src/resonance/modem.py` if your device heavily filters very high frequencies.
+
+## Quality and CI
+
+Run backend tests locally:
+
+```bash
+pip install -e .[dev]
+pytest -q
+```
+
+Run frontend production build locally:
+
+```bash
+cd web
+npm install
+npm run build
+```
+
+GitHub Actions is configured in `.github/workflows/ci.yml` to run both backend tests and frontend build checks on pull requests.

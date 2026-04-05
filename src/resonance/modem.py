@@ -80,6 +80,9 @@ def _dominant_frequency(samples: np.ndarray, sample_rate: int) -> float:
 
 
 def _segment_tones(samples: np.ndarray, sample_rate: int) -> list[np.ndarray]:
+    if len(samples) == 0:
+        return []
+
     absolute = np.abs(samples)
     threshold = max(0.02, float(np.percentile(absolute, 90) * 0.45))
     mask = absolute > threshold
